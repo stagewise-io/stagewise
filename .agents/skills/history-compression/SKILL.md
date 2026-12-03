@@ -11,20 +11,20 @@ Stagewise summarizes long agent histories into a single briefing stored on a "bo
 
 All paths are repo-root-relative.
 
-- `apps/browser/src/backend/agents/shared/base-agent/base-agent.ts` — trigger + boundary logic (`compressHistoryInternal`, ~L1898; trigger check in `handlePostStep` ~L2208).
-- `apps/browser/src/backend/agents/shared/base-agent/history-compression/index.ts` — model cascade + `generateSimpleCompressedHistory`.
-- `apps/browser/src/backend/agents/shared/base-agent/history-compression/prompt.ts` — `COMPRESSION_SYSTEM_PROMPT`, `COMPRESSION_TARGET_CHARS = 30_000`, `buildCompressionUserMessage` (dynamic budget hint).
-- `apps/browser/src/backend/agents/shared/base-agent/history-compression/serialization.ts` — `convertAgentMessagesToCompactMessageHistoryString`, `estimateMessageTokens`.
+- `packages/agent-core/src/agents/base-agent.ts` — trigger + boundary logic (`compressHistoryInternal`; trigger check in `handlePostStep`).
+- `packages/agent-core/src/agents/shared/history-compression/index.ts` — model cascade + `generateSimpleCompressedHistory`.
+- `packages/agent-core/src/agents/shared/history-compression/prompt.ts` — `COMPRESSION_SYSTEM_PROMPT`, `COMPRESSION_TARGET_CHARS = 30_000`, `buildCompressionUserMessage` (dynamic budget hint).
+- `packages/agent-core/src/agents/shared/history-compression/serialization.ts` — `convertAgentMessagesToCompactMessageHistoryString`, `estimateMessageTokens`.
 - `scripts/experiments/extract-compression-test-data.ts` — SQLite → playground-ready per-compression bundles.
 
 ## Trigger
 
 After every step → `handlePostStep` checks:
 
-`usedTokens > min(compactionThreshold × contextWindow, 200k)`
+`usedTokens > min(compactionThreshold × contextWindow, 100k)`
 
 - `compactionThreshold` default **0.65**; chat agent overrides to **0.5**.
-- `200k` hard cap (`HISTORY_COMPRESSION_HARD_CAP_TOKENS`) = 1M-ctx models trigger at the same absolute count as a 200k-context model running near its full window.
+- `100k` hard cap (`HISTORY_COMPRESSION_HARD_CAP_TOKENS`) = large-context models (e.g. 1M) trigger at the same absolute count as a 200k model at the chat agent's 0.5 threshold.
 - Runs via `void` (async, non-blocking). Guarded by `_isCompressingHistory` flag → no concurrent runs.
 - Silent failure — agent keeps going, context overflow later surfaces normal model error.
 
@@ -74,7 +74,7 @@ Input to LLM is XML-ish:
 - Error state on any tool → `✗ <msg>` suffix.
 - Unknown tool types → `[tool-xxx]` generic marker (never silently dropped).
 
-## Prompt design (`apps/browser/src/backend/agents/shared/base-agent/history-compression/prompt.ts`)
+## Prompt design (`packages/agent-core/src/agents/shared/history-compression/prompt.ts`)
 
 - Target **30k chars soft** ("goal, not ceiling — longer > losing detail").
 - 2nd-person for agent, 3rd-person for user.
@@ -83,11 +83,14 @@ Input to LLM is XML-ish:
 - MUST preserve verbatim: `[](path:...)` links, markdown links, user decisions/preferences/constraints, color values, directory structures, config.
 - Output plain markdown. **Never emit `<previous-chat-history>` or any XML wrapper** in output.
 
-## Model cascade (`apps/browser/src/backend/agents/shared/base-agent/history-compression/index.ts`)
+## Model cascade (`packages/agent-core/src/agents/shared/history-compression/index.ts`)
 
-1. `gemini-3.1-flash-lite` → 2. `gpt-5.4-nano` → 3. `claude-haiku-4.5`.
+Built-in default (`HISTORY_COMPRESSION_MODELS`): 1. `default` → 2. `deepseek-v4-flash` → 3. `gpt-5.6-luna` → 4. `gemini-3.1-flash-lite` → 5. `claude-haiku-4.5`.
 
-- Each 30s abort timeout, `temperature: 0.1`, `maxOutputTokens: 20000`.
+- User-configured `context-compression` utility models replace the default list; an explicitly empty list falls back to the active chat model.
+- The active preset's models (main model + fallbacks) are appended after that list.
+- Entries that are unavailable, lack utility-call support, or were already tried are skipped.
+- Each 30s abort timeout, `temperature: 0.1`, `maxOutputTokens: 20000`. If a timed-out request hasn't settled 2s after the abort (`HISTORY_COMPRESSION_ABORT_GRACE_MS`), the cascade stops instead of starting overlapping requests.
 - Min valid output: 30 chars (shorter → fallback).
 - Final fallback: active chat model (only if not already tried).
 - All fail → throws; caller (`compressHistoryInternal`) logs + reports, agent continues uncompressed.
@@ -97,13 +100,13 @@ Input to LLM is XML-ish:
 | Knob | Where | Default | Effect |
 |---|---|---|---|
 | `compactionThreshold` | `config.historyCompressionThreshold` | 0.65 (chat: 0.5) | Trigger fraction of ctx window |
-| `HISTORY_COMPRESSION_HARD_CAP_TOKENS` | `base-agent.ts` const | 200_000 | Absolute trigger cap |
+| `HISTORY_COMPRESSION_HARD_CAP_TOKENS` | `base-agent.ts` const | 100_000 | Absolute trigger cap |
 | `KEPT_BUDGET_FRACTION` | `base-agent.ts` const | 0.2 | Fraction kept uncompressed |
 | `KEPT_BUDGET_HARD_CAP_TOKENS` | `base-agent.ts` const | 40_000 | Absolute kept cap |
-| `minUncompressedMessages` | `config` | 10 | Floor on kept msg count |
+| `minUncompressedMessages` | `config` | 10 (chat: 12) | Floor on kept msg count |
 | `COMPRESSION_TARGET_CHARS` | `prompt.ts` const | 30_000 | Soft briefing size target |
 | `HISTORY_COMPRESSION_TIMEOUT_MS` | `index.ts` const | 30_000 | Per-model attempt timeout |
-| `HISTORY_COMPRESSION_MODELS` | `index.ts` const | 3-model cascade | Compression model order |
+| `HISTORY_COMPRESSION_MODELS` | `index.ts` const | 5-entry cascade | Default compression model order |
 | `PER_MESSAGE_OVERHEAD_CHARS` | `serialization.ts` | 400 | Metadata overhead fudge |
 
 **Invariant:** kept budget < compression trigger (else nothing ever compresses).
