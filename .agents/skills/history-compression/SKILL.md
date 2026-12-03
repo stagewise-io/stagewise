@@ -87,7 +87,7 @@ Input to LLM is XML-ish:
 
 Built-in default (`HISTORY_COMPRESSION_MODELS`): 1. `default` → 2. `deepseek-v4-flash` → 3. `gpt-5.6-luna` → 4. `gemini-3.1-flash-lite` → 5. `claude-haiku-4.5`.
 
-- User-configured `context-compression` utility models replace the default list; an explicitly empty list falls back to the active chat model.
+- User-configured `context-compression` utility models replace the default list; an explicitly empty list falls back to the active chat model, or to the default list when there is no active model.
 - The active preset's models (main model + fallbacks) are appended after that list.
 - Entries that are unavailable, lack utility-call support, or were already tried are skipped.
 - Each 30s abort timeout, `temperature: 0.1`, `maxOutputTokens: 20000`. If a timed-out request hasn't settled 2s after the abort (`HISTORY_COMPRESSION_ABORT_GRACE_MS`), the cascade stops instead of starting overlapping requests.
