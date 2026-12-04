@@ -6,7 +6,7 @@ const { generateText } = vi.hoisted(() => ({
 
 vi.mock('ai', () => ({ generateText }));
 
-import { deepseekApiType, minimaxApiType } from './official-api';
+import { deepseekApiType, googleApiType, minimaxApiType } from './official-api';
 import { getAvailableModel } from '@shared/available-models';
 import { createThinkingProviderOptionsPatch } from '@shared/model-thinking-capabilities';
 
@@ -14,6 +14,40 @@ describe('official API providers', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     generateText.mockReset();
+  });
+
+  it('validates Google keys by listing models instead of a pinned model', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ models: [] }), {
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+
+    await expect(
+      googleApiType.validateCredentials!(
+        { baseUrl: 'https://google.test/v1beta' },
+        { encryptedApiKey: 'test-key' },
+      ),
+    ).resolves.toEqual({ success: true });
+    expect(String(fetchSpy.mock.calls[0]?.[0])).toBe(
+      'https://google.test/v1beta/models?key=test-key',
+    );
+    expect(generateText).not.toHaveBeenCalled();
+  });
+
+  it('reports rejected Google keys', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response('{}', { status: 400 }),
+    );
+
+    const result = await googleApiType.validateCredentials!(
+      { baseUrl: 'https://google.test/v1beta' },
+      { encryptedApiKey: 'bad-key' },
+    );
+    expect(result.success).toBe(false);
+    expect(result).toMatchObject({
+      error: expect.stringContaining('Invalid Google API key'),
+    });
   });
 
   it('serializes the DeepSeek Max selection through the SDK as max', async () => {

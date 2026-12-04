@@ -436,6 +436,23 @@ export class ModelProviderService {
   }
 
   /**
+   * Whether a catalog model (or alias) without an explicit provider
+   * instance can be served through a configured instance of its vendor.
+   * Mirrors the instance-less routing in `createBuiltInModelWithOptions`.
+   */
+  public canRouteByVendor(modelId: ModelId): boolean {
+    const provider = getAvailableModel(modelId)?.officialProvider as
+      | ModelProvider
+      | undefined;
+    if (!provider) return false;
+    const instance = findInstanceForVendor(
+      this.preferencesService.get(),
+      provider,
+    );
+    return !!instance && instance.typeId !== 'stagewise';
+  }
+
+  /**
    * Get a model usable by AI-SDK alongside provider options and headers.
    *
    * Provider options from the model definition are returned as-is — they

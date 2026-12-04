@@ -294,11 +294,52 @@ describe('createBrowserHostModels', () => {
       {
         modelExists: vi.fn(),
         getModelWithOptions: vi.fn(),
+        canRouteByVendor: vi.fn(() => false),
       } as unknown as ModelProviderService,
       () => prefs as never,
     );
     expect(models.getUtilityModelEntries?.(task)).toEqual([]);
     expect(prefs.utilityModels.titleGeneration).toHaveLength(3);
+  });
+
+  it('keeps instance-less utility entries a vendor instance can serve', () => {
+    const canRouteByVendor = vi.fn(
+      (modelId: string) => modelId === 'deepseek-v4-flash',
+    );
+    const models = createBrowserHostModels(
+      {
+        modelExists: vi.fn(),
+        getModelWithOptions: vi.fn(),
+        canRouteByVendor,
+      } as unknown as ModelProviderService,
+      () =>
+        ({
+          utilityModels: {
+            titleGeneration: [],
+            contextCompression: [
+              { modelId: 'gemini-3.1-flash-lite' },
+              { modelId: 'deepseek-v4-flash' },
+              {
+                modelId: 'deepseek-v4-flash',
+                providerInstanceId: 'stagewise-default',
+              },
+            ],
+          },
+          modelPresets: [],
+          activePresetId: undefined,
+          providerInstances: [{ id: 'deepseek-1', typeId: 'deepseek-api' }],
+        }) as never,
+    );
+
+    expect(models.getUtilityModelEntries?.('context-compression')).toEqual([
+      { modelId: 'deepseek-v4-flash' },
+    ]);
+    expect(
+      models.supportsUtilityCalls?.({ modelId: 'deepseek-v4-flash' }),
+    ).toBe(true);
+    expect(
+      models.supportsUtilityCalls?.({ modelId: 'gemini-3.1-flash-lite' }),
+    ).toBe(false);
   });
 
   it('uses global utilities for an external-only active preset', () => {

@@ -49,10 +49,23 @@ type UtilityModelsSnapshot = Pick<
 
 export type UtilityModelsGetter = () => UtilityModelsSnapshot;
 
+/**
+ * Whether an instance-less catalog model can be served by a configured
+ * vendor instance. Absent before `ModelProviderService` exists.
+ */
+type VendorRouteCheck = (modelId: string) => boolean;
+
 function supportsUtilityCalls(
-  entry: { providerInstanceId?: string },
+  entry: { modelId: string; providerInstanceId?: string },
   prefs: UtilityModelsSnapshot,
+  canRouteByVendor?: VendorRouteCheck,
 ): boolean {
+  // Instance-less entries (schema defaults such as `default` or
+  // `deepseek-v4-flash`) used to route through managed inference. They
+  // stay usable when the user has configured an instance for the vendor.
+  if (!entry.providerInstanceId) {
+    return canRouteByVendor?.(entry.modelId) ?? false;
+  }
   if (isStagewiseRoutedSelection(prefs, entry.providerInstanceId)) return false;
   const instance = prefs.providerInstances.find(
     (candidate) => candidate.id === entry.providerInstanceId,
@@ -70,6 +83,7 @@ function supportsUtilityCalls(
 function resolveUtilityEntries(
   task: 'title-generation' | 'context-compression',
   prefs: UtilityModelsSnapshot,
+  canRouteByVendor?: VendorRouteCheck,
 ): CoreUtilityModelEntry[] | undefined {
   const { utilityModels, activePresetId, modelPresets } = prefs;
   const globalEntries = (
@@ -77,7 +91,7 @@ function resolveUtilityEntries(
       ? utilityModels.titleGeneration
       : utilityModels.contextCompression
   )
-    ?.filter((entry) => supportsUtilityCalls(entry, prefs))
+    ?.filter((entry) => supportsUtilityCalls(entry, prefs, canRouteByVendor))
     .map(toCoreEntry);
   // If an active preset exists, its utility model lists take
   // precedence over the global defaults. An undefined or empty list
@@ -92,10 +106,14 @@ function resolveUtilityEntries(
           ? preset.titleGeneration
           : preset.contextCompression;
       const configured = presetList
-        ?.filter((entry) => supportsUtilityCalls(entry, prefs))
+        ?.filter((entry) =>
+          supportsUtilityCalls(entry, prefs, canRouteByVendor),
+        )
         .map(toCoreEntry);
       if (configured?.length) return configured;
-      return preset.models?.some((entry) => supportsUtilityCalls(entry, prefs))
+      return preset.models?.some((entry) =>
+        supportsUtilityCalls(entry, prefs, canRouteByVendor),
+      )
         ? []
         : globalEntries;
     }
@@ -159,6 +177,9 @@ export function createBrowserHostModels(
   modelProviderService: ModelProviderService,
   getUtilityModels?: UtilityModelsGetter,
 ): HostModels {
+  const canRouteByVendor: VendorRouteCheck = (modelId) =>
+    modelProviderService.canRouteByVendor(modelId as ModelId);
+
   async function getWithOptions(
     modelId: string,
     traceId: string,
@@ -209,11 +230,11 @@ export function createBrowserHostModels(
     },
     getUtilityModelEntries(task) {
       if (!getUtilityModels) return undefined;
-      return resolveUtilityEntries(task, getUtilityModels());
+      return resolveUtilityEntries(task, getUtilityModels(), canRouteByVendor);
     },
     supportsUtilityCalls(entry) {
       return getUtilityModels
-        ? supportsUtilityCalls(entry, getUtilityModels())
+        ? supportsUtilityCalls(entry, getUtilityModels(), canRouteByVendor)
         : true;
     },
     getActivePresetId() {
