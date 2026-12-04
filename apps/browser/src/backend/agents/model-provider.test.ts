@@ -491,6 +491,28 @@ describe('discovered model routing', () => {
     ).toThrow('Model gpt-5.5 not found');
   });
 
+  it('routes instance-less catalog models only through a configured vendor instance', () => {
+    const service = createTestModelProviderService();
+    const preferences = (service as any).preferencesService.get();
+    preferences.providerInstances = [
+      {
+        id: 'openai-instance',
+        typeId: 'openai-api',
+        name: 'OpenAI API',
+        config: { encryptedApiKey: 'encrypted' },
+        enabledModelIds: [],
+        disabledModelIds: [],
+        discoveredModels: [],
+      },
+    ];
+
+    expect(service.canRouteByVendor('gpt-5.6-luna')).toBe(true);
+    expect(service.canRouteByVendor('gemini-3.1-flash-lite')).toBe(false);
+    expect(service.canRouteByVendor('not-a-catalog-model' as never)).toBe(
+      false,
+    );
+  });
+
   it('rejects disabled discovered models on an explicit instance', () => {
     const service = createTestModelProviderService();
     const preferences = (service as any).preferencesService.get();

@@ -57,8 +57,14 @@ export const HISTORY_COMPRESSION_MODELS = [
   'claude-haiku-4.5',
 ] as const;
 
-/** Maximum time (ms) allowed for a single history compression attempt. */
-const HISTORY_COMPRESSION_TIMEOUT_MS = 30_000;
+/**
+ * Maximum time (ms) allowed for a single history compression attempt.
+ *
+ * Compression runs in the background and targets a ~30k-character
+ * briefing, which reasoning models cannot produce within a few dozen
+ * seconds. Too short a budget makes every attempt time out.
+ */
+const HISTORY_COMPRESSION_TIMEOUT_MS = 120_000;
 
 /**
  * Grace period after aborting a timed-out compression request.
@@ -167,7 +173,13 @@ const tryCompressWithModel = async (
             }),
           ]).then((settled) => {
             if (settled.status === 'fulfilled') return settled.result;
-            if (settled.status === 'rejected') throw settled.error;
+            // The rejection is our own abort; report the timeout instead
+            // of the generic "This operation was aborted".
+            if (settled.status === 'rejected') {
+              throw new Error(
+                `History compression request for ${entry.modelId} timed out after ${HISTORY_COMPRESSION_TIMEOUT_MS / 1000}s`,
+              );
+            }
             throw new HistoryCompressionUnsettledTimeoutError(entry.modelId);
           })
         : racedResult;
@@ -188,6 +200,22 @@ const tryCompressWithModel = async (
     if (timeout) clearTimeout(timeout);
     if (abortGraceTimeout) clearTimeout(abortGraceTimeout);
   }
+};
+
+/**
+ * Logs why a single compression attempt failed. Only the last error is
+ * rethrown, so without this the causes of earlier failures are lost.
+ */
+const logCompressionAttemptFailure = (
+  entry: UtilityModelEntry,
+  error: Error,
+  host?: AgentHost,
+): void => {
+  host?.logger.warn(
+    `[history-compression] Model "${entry.modelId}"` +
+      ` (instance="${entry.providerInstanceId ?? 'default'}") failed: ` +
+      error.message,
+  );
 };
 
 export const generateSimpleCompressedHistory = async (
@@ -291,6 +319,7 @@ export const generateSimpleCompressedHistory = async (
       );
     } catch (e) {
       lastError = e as Error;
+      logCompressionAttemptFailure(entry, lastError, host);
       if (lastError instanceof HistoryCompressionUnsettledTimeoutError) {
         throw lastError;
       }
@@ -322,6 +351,11 @@ export const generateSimpleCompressedHistory = async (
       );
     } catch (e) {
       lastError = e as Error;
+      logCompressionAttemptFailure(
+        fallbackEntry ?? { modelId: fallbackModelId },
+        lastError,
+        host,
+      );
       if (lastError instanceof HistoryCompressionUnsettledTimeoutError) {
         throw lastError;
       }

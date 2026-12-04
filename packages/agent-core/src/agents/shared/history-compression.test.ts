@@ -898,7 +898,7 @@ describe('generateSimpleCompressedHistory', () => {
     expect(generateTextMock).toHaveBeenCalledTimes(2);
   });
 
-  it('aborts a hanging first model via the 30s timeout and falls back', async () => {
+  it('aborts a hanging first model via the 120s timeout and falls back', async () => {
     generateTextMock.mockImplementationOnce(({ abortSignal }: any) => {
       return new Promise((_resolve, reject) => {
         abortSignal.addEventListener('abort', () => {
@@ -917,7 +917,9 @@ describe('generateSimpleCompressedHistory', () => {
       'agent-1',
     );
 
-    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(generateTextMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
 
     const result = await promise;
     expect(result).toBe(
@@ -938,6 +940,57 @@ describe('generateSimpleCompressedHistory', () => {
     );
   });
 
+  it('logs every failed model, reporting timeouts as timeouts', async () => {
+    generateTextMock
+      .mockImplementationOnce(({ abortSignal }: any) => {
+        return new Promise((_resolve, reject) => {
+          abortSignal.addEventListener('abort', () => {
+            reject(
+              new DOMException('The operation was aborted.', 'AbortError'),
+            );
+          });
+        });
+      })
+      .mockRejectedValueOnce(new Error('401 Unauthorized'))
+      .mockResolvedValueOnce({
+        text: 'The assistant provided a fallback summary of events.',
+      } as any);
+
+    const warn = vi.fn();
+    const host = {
+      logger: { debug: vi.fn(), warn, error: vi.fn(), info: vi.fn() },
+    } as unknown as AgentHost;
+    const promise = generateSimpleCompressedHistory(
+      makeMessages(4),
+      makeMockHostModels(),
+      'agent-1',
+      undefined,
+      undefined,
+      host,
+    );
+
+    await vi.advanceTimersByTimeAsync(120_000);
+    await promise;
+
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenNthCalledWith(
+      1,
+      expect.stringContaining('"default"'),
+    );
+    expect(warn).toHaveBeenNthCalledWith(
+      1,
+      expect.stringContaining('timed out after 120s'),
+    );
+    expect(warn).toHaveBeenNthCalledWith(
+      2,
+      expect.stringContaining('"deepseek-v4-flash"'),
+    );
+    expect(warn).toHaveBeenNthCalledWith(
+      2,
+      expect.stringContaining('401 Unauthorized'),
+    );
+  });
+
   it('does not start fallbacks when a timed-out model does not settle after abort', async () => {
     generateTextMock.mockImplementationOnce(() => new Promise(() => {}));
 
@@ -946,7 +999,7 @@ describe('generateSimpleCompressedHistory', () => {
       generateSimpleCompressedHistory(makeMessages(4), mps, 'agent-1'),
     ).rejects.toThrow('timed out and did not settle after abort');
 
-    await vi.advanceTimersByTimeAsync(32_000);
+    await vi.advanceTimersByTimeAsync(122_000);
     await promise;
     expect(generateTextMock).toHaveBeenCalledTimes(1);
     expect(mps.getWithOptions).toHaveBeenCalledTimes(1);

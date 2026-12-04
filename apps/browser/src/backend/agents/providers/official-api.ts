@@ -74,7 +74,6 @@ const VENDOR_VALIDATION_MODEL: Partial<Record<ModelProvider, string>> = {
   mistral: 'mistral-small-latest',
   'x-ai': 'grok-3-mini',
   openai: 'gpt-4o-mini',
-  google: 'gemini-2.0-flash',
 };
 
 // ============================================================================
@@ -282,18 +281,10 @@ export const googleApiType: ProviderType<OfficialApiConfig> = {
     if (!baseUrl) {
       return { success: false, error: 'No base URL configured for Google API' };
     }
-    const validationModelId = VENDOR_VALIDATION_MODEL.google!;
+    // Listing models authenticates the key without pinning a model ID that
+    // Google can retire (a retired probe model rejected every valid key).
     try {
-      await generateText({
-        model: createGoogleModel(apiKey, baseUrl, validationModelId),
-        messages: [
-          {
-            role: 'user',
-            content: 'What is the capital of France? Respond with one word.',
-          },
-        ],
-        abortSignal: AbortSignal.timeout(VALIDATION_TIMEOUT_MS),
-      });
+      await discoverGoogleModels(baseUrl, apiKey);
       return { success: true };
     } catch (err) {
       return {
